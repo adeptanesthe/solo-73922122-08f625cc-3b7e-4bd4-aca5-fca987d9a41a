@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>旧 NFT 离线兑换 · 合成页</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>旧 NFT 升级版兑换（离线）</h1>
+  <nav>
+    <a href="/" class="active">兑换页</a>
+    <a href="/transfer">转让页（试算期间仍可用）</a>
+  </nav>
+</header>
+
+<main>
+  <section class="card">
+    <h2>1. 固定配方</h2>
+    <div id="recipe" class="muted">加载中…</div>
+  </section>
+
+  <section class="card">
+    <h2>2. 选择合成地址并试算</h2>
+    <div class="row">
+      <div>
+        <label for="address">内置合成地址</label>
+        <select id="address"></select>
+      </div>
+      <div style="flex:0 0 auto; align-self:flex-end;">
+        <button id="btn-trial">试算最低保留分销毁清单</button>
+        <button id="btn-refresh" class="secondary">刷新持仓</button>
+      </div>
+    </div>
+    <p class="muted">规则：每槽配一枚、编号各异；同一系列可符合多个槽；
+      仅取本地址至多 20 枚旧件参与；凑不齐则提示无解。</p>
+    <div id="holdings"></div>
+  </section>
+
+  <section class="card">
+    <h2>3. 试算结果与确认</h2>
+    <div id="trial-result" class="result muted">尚未试算。</div>
+    <div style="margin-top:12px;">
+      <button id="btn-confirm" disabled>确认兑换（销毁清单旧件并铸造升级版）</button>
+    </div>
+    <div id="confirm-result" class="result" style="margin-top:12px;"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let currentOrderId = null;
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+  ));
+}
+
+async function loadConfig() {
+  const { data } = await api("/api/config");
+  window.config = data;
+  $("address").innerHTML = data.synth_addresses
+    .map((a) => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
+  $("recipe").innerHTML = `最多 ${data.max_slots} 个材料槽，每槽系列要求：` +
+    "<table><thead><tr><th>槽位</th><th>接受系列</th></tr></thead><tbody>" +
+    data.recipe.map((r) => `<tr><td>${r.slot}</td><td>${esc(r.series)}</td></tr>`).join("") +
+    "</tbody></table>";
+  await refreshHoldings();
+}
+
+async function refreshHoldings() {
+  const address = $("address").value;
+  const { data } = await api("/api/tokens?address=" + encodeURIComponent(address));
+  const tokens = data.tokens || [];
+  if (!tokens.length) {
+    $("holdings").innerHTML = '<p class="muted">该地址当前没有未销毁旧件。</p>';
+    return;
+  }
+  $("holdings").innerHTML =
+    `<p class="muted">当前持有旧件 ${tokens.length} 枚（取样只取编号最小的 20 枚）：</p>` +
+    "<table><thead><tr><th>编号</th><th>系列</th><th>保留分</th></tr></thead><tbody>" +
+    tokens.map((t) =>
+      `<tr><td class="mono">${t.token_id}</td><td>${esc(t.series)}</td><td>${t.retain_score}</td></tr>`
+    ).join("") + "</tbody></table>";
+}
+
+function renderTrial(data) {
+  if (data.status === "NO_SOLUTION") {
+    currentOrderId = null;
+    $("btn-confirm").disabled = true;
+    $("trial-result").innerHTML =
+      `<span class="badge bad">无解</span> <span class="err">${esc(data.message)}</span>` +
+      ` <span class="muted">（持有 ${data.holding_count} 枚，取样 ${data.sampled_count} 枚）</span>`;
+    return;
+  }
+  currentOrderId = data.order_id;
+  $("btn-confirm").disabled = false;
+  $("confirm-result").textContent = "";
+  $("trial-result").innerHTML =
+    `<span class="badge warn">待确认</span> 订单号 <span class="mono">${esc(data.order_id)}</span>` +
+    ` · 总保留分 <b>${data.total_retain_score}</b>` +
+    "<table><thead><tr><th>槽位</th><th>销毁编号</th><th>系列</th><th>保留分</th></tr></thead><tbody>" +
+    data.burn_candidates.map((c) =>
+      `<tr><td>${c.slot}</td><td class="mono">${c.token_id}</td><td>${esc(c.series)}</td><td>${c.retain_score}</td></tr>`
+    ).join("") + "</tbody></table>" +
+    `<p class="muted">${esc(data.note)}</p>`;
+}
+
+$("btn-trial").addEventListener("click", async () => {
+  $("btn-trial").disabled = true;
+  try {
+    const { data } = await api("/api/trial", {
+      method: "POST",
+      body: JSON.stringify({ address: $("address").value }),
+    });
+    renderTrial(data);
+  } finally {
+    $("btn-trial").disabled = false;
+  }
+});
+
+$("btn-refresh").addEventListener("click", refreshHoldings);
+$("address").addEventListener("change", refreshHoldings);
+
+$("btn-confirm").addEventListener("click", async () => {
+  if (!currentOrderId) return;
+  $("btn-confirm").disabled = true;
+  try {
+    const { ok, data } = await api("/api/confirm", {
+      method: "POST",
+      body: JSON.stringify({ order_id: currentOrderId }),
+    });
+    if (!ok) {
+      $("confirm-result").innerHTML =
+        `<span class="badge bad">${esc(data.error || "ERROR")}</span> ` +
+        `<span class="err">${esc(data.message || "")}</span>` +
+        (data.stale_token_ids ? ` <div class="mono">作废清单: ${esc(JSON.stringify(data.stale_token_ids))}</div>` : "");
+      $("trial-result").querySelector(".badge")?.replaceWith(
+        Object.assign(document.createElement("span"), {
+          className: "badge bad", textContent: "已作废",
+        })
+      );
+      return;
+    }
+    $("confirm-result").innerHTML =
+      `<span class="badge good">${data.replayed ? "已办单·原结果" : "入账成功"}</span>` +
+      ` 升级版新编号 <b class="mono ok">#${data.new_token_id}</b>` +
+      `（系列 ${esc(data.new_series)}），销毁旧件 ` +
+      `<span class="mono">${esc(JSON.stringify(data.burned_token_ids))}</span>` +
+      `，总保留分 ${data.total_retain_score}。` +
+      (data.replayed ? '<p class="muted">重送已办单，直接返回原结果，未再次销毁/铸造。</p>' : "");
+    await refreshHoldings();
+  } finally {
+    $("btn-confirm").disabled = false;
+  }
+});
+
+loadConfig();
+</script>
+</body>
+</html>

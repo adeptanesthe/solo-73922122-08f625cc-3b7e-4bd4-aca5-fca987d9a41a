@@ -1,0 +1,19 @@
+services:
+  nft-exchange:
+    build: .
+    image: nft-offline-exchange:latest
+    container_name: nft-offline-exchange
+    ports:
+      - "8000:8000"
+    environment:
+      NFT_DB_PATH: /data/nft_ledger.db
+    volumes:
+      - nft-ledger:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/config').status==200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  nft-ledger:
