@@ -14,6 +14,9 @@ SYNTH_ADDRESSES = (
 # 升级版 NFT 的系列名
 UPGRADED_KIND = "UPGRADED"
 
+# 持有奖励纪念 NFT 的系列名
+MEMORIAL_KIND = "MEMORIAL"
+
 # 配方最多 6 个材料槽
 MAX_SLOTS = 6
 

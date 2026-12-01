@@ -76,6 +76,7 @@ button {
   cursor: pointer;
 }
 button.secondary { background: transparent; color: var(--accent); }
+button.good { border-color: var(--good); background: var(--good); }
 button:disabled { opacity: .45; cursor: not-allowed; }
 button.danger { border-color: var(--bad); background: var(--bad); }
 

@@ -12,6 +12,7 @@
   <nav>
     <a href="/">兑换页</a>
     <a href="/transfer" class="active">转让页（试算期间仍可用）</a>
+    <a href="/reward">持有奖励页</a>
   </nav>
 </header>
 
@@ -32,14 +33,15 @@
       </div>
     </div>
     <div id="holdings" style="margin-top:12px;"></div>
+    <div id="upgraded-holdings" style="margin-top:12px;"></div>
   </section>
 
   <section class="card">
-    <h2>2. 转让旧件</h2>
+    <h2>2. 转让令牌（旧件与升级件均可）</h2>
     <div class="row">
       <div>
-        <label for="token-id">旧件唯一编号</label>
-        <input id="token-id" type="number" placeholder="例如 3">
+        <label for="token-id">令牌唯一编号（旧件或升级件）</label>
+        <input id="token-id" type="number" placeholder="例如 3 或 16">
       </div>
       <div>
         <label for="to-address">转入地址</label>
@@ -50,7 +52,8 @@
       </div>
     </div>
     <p class="muted">提示：清单内旧件一旦转出（哪怕再转回），兑换页的待办单即作废，需要重新试算；
-      清单外旧件转手不影响待办单。</p>
+      清单外旧件转手不影响待办单。升级件在持有奖励窗口内转出（哪怕再转回）会失去纪念件资格，
+      截止流水入账之后的转手不影响登记快照。</p>
     <div id="transfer-result" class="result"></div>
   </section>
 </main>
@@ -77,11 +80,22 @@ async function refresh() {
   const { data } = await api("/api/tokens?address=" + encodeURIComponent(address));
   const tokens = data.tokens || [];
   $("holdings").innerHTML = tokens.length
-    ? "<table><thead><tr><th>编号</th><th>系列</th><th>保留分</th><th>持有人</th></tr></thead><tbody>" +
+    ? "<p class='muted'>旧件持仓：</p><table><thead><tr><th>编号</th><th>系列</th><th>保留分</th><th>持有人</th></tr></thead><tbody>" +
       tokens.map((t) =>
         `<tr><td class="mono">${t.token_id}</td><td>${esc(t.series)}</td><td>${t.retain_score}</td><td>${esc(t.owner)}</td></tr>`
       ).join("") + "</tbody></table>"
     : '<p class="muted">该地址没有未销毁旧件。</p>';
+
+  const upResp = await api("/api/tokens?kind=upgraded&address=" + encodeURIComponent(address));
+  const upTokens = upResp.data.tokens || [];
+  $("upgraded-holdings").innerHTML = upTokens.length
+    ? "<p class='muted'>升级件持仓（可在此演示期满后转手）：</p>" +
+      "<table><thead><tr><th>编号</th><th>种类</th><th>持有人</th><th>版本（转让次数）</th></tr></thead><tbody>" +
+      upTokens.map((t) =>
+        `<tr><td class="mono">${t.token_id}</td><td>${esc(t.kind)}</td>` +
+        `<td>${esc(t.owner)}</td><td>${t.version}</td></tr>`
+      ).join("") + "</tbody></table>"
+    : '<p class="muted">该地址没有升级件。</p>';
 }
 
 $("btn-refresh").addEventListener("click", refresh);

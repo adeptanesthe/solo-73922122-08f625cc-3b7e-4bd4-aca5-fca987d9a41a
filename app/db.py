@@ -1,8 +1,14 @@
 # -*- coding: utf-8 -*-
-"""SQLite 账本：旧件/升级版、流转事件、试算订单。
+"""SQLite 账本：旧件/升级版/纪念件、流转事件、试算订单、持有奖励活动。
 
 所有写操作都在单个事务内完成；确认兑换时“销毁清单旧件 + 铸造升级版 +
 订单入账”同事务提交，任何一步抛错都会回滚，账面保持原样。
+
+持有奖励部分：
+  - campaigns 登记一次活动的起止流水号（events.id，均须已入账）
+  - campaign_eligibility 是登记时按有界流水重放出的资格快照，领取只点查它，
+    不扫全账；期内转出再转回等情况在登记时即判定并落库
+  - claims 是领取回执（含纪念件编号），配合唯一约束实现幂等
 """
 
 import json
@@ -44,6 +50,49 @@ CREATE TABLE IF NOT EXISTS orders (
     created_at   TEXT NOT NULL DEFAULT (datetime('now')),
     done_at      TEXT
 );
+
+-- 持有奖励活动：运营员离线登记，起止均为“已入账”的流水号（events.id）
+CREATE TABLE IF NOT EXISTS campaigns (
+    campaign_id    TEXT PRIMARY KEY,
+    start_event_id INTEGER NOT NULL,               -- 起始流水号：该流水入账后的归属即窗口起点归属
+    end_event_id   INTEGER NOT NULL,               -- 截止流水号：持有义务持续到该流水入账
+    status         TEXT NOT NULL DEFAULT 'REGISTERED', -- REGISTERED / OPEN
+    note           TEXT,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+    opened_at      TEXT,
+    UNIQUE(start_event_id, end_event_id)           -- 同一窗口区间不重复登记
+);
+
+-- 登记时按有界流水（id <= end_event_id）重放出的资格快照。
+-- 领取只点查本表（带索引），绝不扫描整张流水/令牌账。
+CREATE TABLE IF NOT EXISTS campaign_eligibility (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    campaign_id   TEXT NOT NULL,
+    token_id      INTEGER NOT NULL,                -- 升级件编号
+    eligible      INTEGER NOT NULL,                -- 1 = 合格 / 0 = 不合格
+    holder_at_start TEXT NOT NULL,                 -- 起始流水入账后的持有人
+    reason        TEXT NOT NULL,                   -- 判定说明（含窗口内转出次数等）
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(campaign_id, token_id)
+);
+
+-- 领取回执：每枚合格升级件在一个活动内最多一行；重送/重启都命中此行
+CREATE TABLE IF NOT EXISTS claims (
+    claim_id         TEXT PRIMARY KEY,
+    campaign_id      TEXT NOT NULL,
+    token_id         INTEGER NOT NULL,             -- 升级件编号
+    address          TEXT NOT NULL,                -- 申领地址（= 窗口起点归属）
+    memorial_token_id INTEGER NOT NULL,            -- 铸造出的纪念 NFT 编号
+    receipt_event_id INTEGER NOT NULL,             -- 回执流水号
+    created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(campaign_id, token_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_id_type ON events(id, event_type);
+CREATE INDEX IF NOT EXISTS idx_events_token ON events(token_id, id);
+CREATE INDEX IF NOT EXISTS idx_tokens_kind ON tokens(kind);
+CREATE INDEX IF NOT EXISTS idx_elig_lookup ON campaign_eligibility(campaign_id, token_id, eligible);
+CREATE INDEX IF NOT EXISTS idx_claims_campaign_token ON claims(campaign_id, token_id);
 """
 
 
@@ -109,3 +158,34 @@ def list_all_tokens(conn):
         " FROM tokens ORDER BY token_id"
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def list_tokens_by_kind(conn, kind):
+    """按种类列令牌（OLD / UPGRADED / MEMORIAL），未销毁按编号升序。"""
+    rows = conn.execute(
+        "SELECT token_id, kind, series, retain_score, owner, burned, version"
+        " FROM tokens WHERE kind = ? AND burned = 0 ORDER BY token_id",
+        (kind,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_event(conn, event_id):
+    """按主键点查单条流水；不存在返回 None。"""
+    return conn.execute(
+        "SELECT id, event_type, token_id, detail, created_at"
+        " FROM events WHERE id = ?",
+        (event_id,),
+    ).fetchone()
+
+
+def list_events(conn, max_id=None, limit=200, offset=0):
+    """有界流水查询：可限定只取 id <= max_id 的流水，绝不无条件扫全账。"""
+    sql = ("SELECT id, event_type, token_id, detail, created_at FROM events")
+    params = []
+    if max_id is not None:
+        sql += " WHERE id <= ?"
+        params.append(max_id)
+    sql += " ORDER BY id DESC LIMIT ? OFFSET ?"
+    params.extend([limit, offset])
+    return [dict(row) for row in conn.execute(sql, params).fetchall()]

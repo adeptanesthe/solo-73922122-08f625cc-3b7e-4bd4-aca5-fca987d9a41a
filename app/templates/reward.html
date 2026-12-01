@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>持有奖励 · 纪念 NFT 领取（离线）</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>旧 NFT 升级版兑换（离线）</h1>
+  <nav>
+    <a href="/">兑换页</a>
+    <a href="/transfer">转让页</a>
+    <a href="/reward" class="active">持有奖励页</a>
+  </nav>
+</header>
+
+<main>
+  <section class="card">
+    <h2>1. 流水核对（运营员登记前先确认起止流水号均已入账）</h2>
+    <div class="row">
+      <div>
+        <label for="max-id">只看 id ≤（留空=全部最近 200 条）</label>
+        <input id="max-id" type="number" placeholder="例如 20">
+      </div>
+      <div style="flex:0 0 auto; align-self:flex-end;">
+        <button id="btn-events" class="secondary">查询流水</button>
+      </div>
+    </div>
+    <div id="events" class="result muted" style="margin-top:12px;">尚未查询。</div>
+  </section>
+
+  <section class="card">
+    <h2>2. 运营登记一次持有奖励（起止两个已入账流水号）</h2>
+    <div class="row">
+      <div>
+        <label for="start-event">起始流水号（该流水入账后的归属为窗口起点）</label>
+        <input id="start-event" type="number" placeholder="例如 17">
+      </div>
+      <div>
+        <label for="end-event">截止流水号（持有义务持续到该流水入账）</label>
+        <input id="end-event" type="number" placeholder="例如 20">
+      </div>
+      <div>
+        <label for="note">备注（可选）</label>
+        <input id="note" type="text" placeholder="例如 第一期持有奖励">
+      </div>
+      <div style="flex:0 0 auto; align-self:flex-end;">
+        <button id="btn-register">登记活动</button>
+      </div>
+    </div>
+    <p class="muted">登记时仅做一次有界流水重放（只扫截止号以内），生成资格快照；
+      登记期间转让与兑换照常入账。窗口内出现转出流水即不合格——转出再转回也一样；
+      截止流水之后的转手不影响快照。</p>
+    <div id="register-result" class="result"></div>
+  </section>
+
+  <section class="card">
+    <h2>3. 活动列表 / 开放领取 / 查看资格</h2>
+    <div style="margin-bottom:10px;">
+      <button id="btn-campaigns" class="secondary">刷新活动列表</button>
+    </div>
+    <div id="campaigns" class="result muted">尚未加载。</div>
+    <div id="campaign-detail" class="result" style="margin-top:12px;"></div>
+  </section>
+
+  <section class="card">
+    <h2>4. 开放后凭地址 + 升级件编号领取纪念 NFT</h2>
+    <div class="row">
+      <div>
+        <label for="claim-campaign">活动 ID</label>
+        <input id="claim-campaign" type="text" placeholder="粘贴活动 ID">
+      </div>
+      <div>
+        <label for="claim-address">申领地址</label>
+        <input id="claim-address" type="text" placeholder="例如 SYNTH-ADDR-A">
+      </div>
+      <div>
+        <label for="claim-token">升级件编号</label>
+        <input id="claim-token" type="number" placeholder="例如 16">
+      </div>
+      <div style="flex:0 0 auto; align-self:flex-end;">
+        <button id="btn-claim" class="good">领取纪念件</button>
+      </div>
+    </div>
+    <p class="muted">每枚合格升级件只铸一枚纪念 NFT，铸造与回执一并入账；失败可原样重试，
+      重送同一申请（含服务重启后）始终返回同一纪念件编号。</p>
+    <div id="claim-result" class="result"></div>
+  </section>
+
+  <section class="card">
+    <h2>5. 升级件 / 纪念件持仓浏览</h2>
+    <div class="row">
+      <div>
+        <label for="view-address">地址（留空=全部）</label>
+        <input id="view-address" type="text" placeholder="例如 SYNTH-ADDR-A">
+      </div>
+      <div style="flex:0 0 auto; align-self:flex-end;">
+        <button id="btn-view-up" class="secondary">查升级件</button>
+        <button id="btn-view-mem" class="secondary">查纪念件</button>
+      </div>
+    </div>
+    <div id="view-result" class="result" style="margin-top:12px;"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+  ));
+}
+
+function badge(ok, text) {
+  return `<span class="badge ${ok ? "good" : "bad"}">${esc(text)}</span>`;
+}
+
+// ---- 1. 流水查询 ----
+async function loadEvents() {
+  const maxId = $("max-id").value.trim();
+  const qs = maxId ? "?max_id=" + encodeURIComponent(maxId) : "";
+  const { data } = await api("/api/events" + qs);
+  if (!data.events) { $("events").textContent = "查询失败"; return; }
+  $("events").innerHTML =
+    `<p class="muted">最新已入账流水号：<b class="mono">${data.latest_event_id ?? "-"}</b>` +
+    `（本次返回 ${data.events.length} 条，按编号倒序）</p>` +
+    "<table><thead><tr><th>流水号</th><th>类型</th><th>令牌</th><th>明细</th></tr></thead><tbody>" +
+    data.events.map((e) =>
+      `<tr><td class="mono">${e.id}</td><td>${esc(e.event_type)}</td>` +
+      `<td class="mono">${e.token_id ?? ""}</td>` +
+      `<td class="mono">${esc(JSON.stringify(e.detail))}</td></tr>`
+    ).join("") + "</tbody></table>";
+}
+$("btn-events").addEventListener("click", loadEvents);
+
+// ---- 2. 登记活动 ----
+$("btn-register").addEventListener("click", async () => {
+  const body = {
+    start_event_id: Number($("start-event").value),
+    end_event_id: Number($("end-event").value),
+    note: $("note").value.trim(),
+  };
+  const { ok, data } = await api("/api/campaign/register", {
+    method: "POST", body: JSON.stringify(body),
+  });
+  if (!ok) {
+    $("register-result").innerHTML =
+      `${badge(false, data.error || "ERROR")} <span class="err">${esc(data.message || "")}</span>`;
+    return;
+  }
+  $("register-result").innerHTML =
+    `${badge(true, "已登记")} 活动 ID <span class="mono">${esc(data.campaign_id)}</span>` +
+    `（窗口流水 ${data.start_event_id} → ${data.end_event_id}），` +
+    `升级件 ${data.total_upgraded} 枚，其中合格 <b class="ok">${data.eligible_count}</b> 枚。` +
+    "<table><thead><tr><th>升级件</th><th>资格</th><th>窗口起点持有人</th><th>判定说明</th></tr></thead><tbody>" +
+    data.eligibility.map((e) =>
+      `<tr><td class="mono">${e.token_id}</td>` +
+      `<td>${badge(e.eligible, e.eligible ? "合格" : "不合格")}</td>` +
+      `<td class="mono">${esc(e.holder_at_start || "-")}</td>` +
+      `<td>${esc(e.reason)}</td></tr>`
+    ).join("") + "</tbody></table>";
+  await loadCampaigns();
+});
+
+// ---- 3. 活动列表 ----
+async function loadCampaigns() {
+  const { data } = await api("/api/campaigns");
+  const list = data.campaigns || [];
+  if (!list.length) {
+    $("campaigns").innerHTML = '<p class="muted">还没有登记任何活动。</p>';
+    return;
+  }
+  $("campaigns").innerHTML =
+    "<table><thead><tr><th>活动 ID</th><th>窗口</th><th>状态</th><th>合格/总数</th>" +
+    "<th>已领</th><th>操作</th></tr></thead><tbody>" +
+    list.map((c) =>
+      `<tr><td class="mono">${esc(c.campaign_id)}</td>` +
+      `<td class="mono">${c.start_event_id} → ${c.end_event_id}</td>` +
+      `<td>${badge(c.status === "OPEN", c.status)}</td>` +
+      `<td>${c.eligible_count}/${c.total_upgraded}</td><td>${c.claim_count}</td>` +
+      `<td>
+         <button data-open="${esc(c.campaign_id)}" class="secondary"
+           ${c.status === "OPEN" ? "disabled" : ""}>开放领取</button>
+         <button data-detail="${esc(c.campaign_id)}" class="secondary">查看资格</button>
+         <button data-use="${esc(c.campaign_id)}" class="secondary">填入领取框</button>
+       </td></tr>`
+    ).join("") + "</tbody></table>";
+}
+$("btn-campaigns").addEventListener("click", loadCampaigns);
+
+$("campaigns").addEventListener("click", async (ev) => {
+  const openId = ev.target.getAttribute("data-open");
+  const detailId = ev.target.getAttribute("data-detail");
+  const useId = ev.target.getAttribute("data-use");
+  if (openId) {
+    const { ok, data } = await api("/api/campaign/open", {
+      method: "POST", body: JSON.stringify({ campaign_id: openId }),
+    });
+    $("campaign-detail").innerHTML = ok
+      ? `${badge(true, "OPEN")} ${esc(data.note || "已开放领取")}`
+      : `${badge(false, data.error || "ERROR")} <span class="err">${esc(data.message || "")}</span>`;
+    await loadCampaigns();
+  } else if (detailId) {
+    const { data } = await api("/api/campaign/" + encodeURIComponent(detailId));
+    if (!data.campaign) { $("campaign-detail").textContent = "活动不存在"; return; }
+    const c = data.campaign;
+    $("campaign-detail").innerHTML =
+      `<p>活动 <span class="mono">${esc(c.campaign_id)}</span> · 状态 ` +
+      `${badge(c.status === "OPEN", c.status)} · 窗口 ` +
+      `<span class="mono">${c.start_event_id} → ${c.end_event_id}</span></p>` +
+      "<table><thead><tr><th>升级件</th><th>资格</th><th>起点持有人</th><th>说明</th></tr></thead><tbody>" +
+      data.eligibility.map((e) =>
+        `<tr><td class="mono">${e.token_id}</td>` +
+        `<td>${badge(e.eligible === 1, e.eligible === 1 ? "合格" : "不合格")}</td>` +
+        `<td class="mono">${esc(e.holder_at_start || "-")}</td>` +
+        `<td>${esc(e.reason)}</td></tr>`
+      ).join("") + "</tbody></table>" +
+      (data.claims.length
+        ? "<p class='muted'>已发纪念件：</p><table><thead><tr><th>升级件</th><th>纪念件编号</th>" +
+          "<th>领取地址</th><th>回执流水</th></tr></thead><tbody>" +
+          data.claims.map((cl) =>
+            `<tr><td class="mono">${cl.token_id}</td>` +
+            `<td class="mono ok">#${cl.memorial_token_id}</td>` +
+            `<td class="mono">${esc(cl.address)}</td>` +
+            `<td class="mono">${cl.receipt_event_id}</td></tr>`
+          ).join("") + "</tbody></table>"
+        : '<p class="muted">尚无领取记录。</p>');
+  } else if (useId) {
+    $("claim-campaign").value = useId;
+  }
+});
+
+// ---- 4. 领取 ----
+$("btn-claim").addEventListener("click", async () => {
+  const body = {
+    campaign_id: $("claim-campaign").value.trim(),
+    address: $("claim-address").value.trim(),
+    token_id: Number($("claim-token").value),
+  };
+  const { ok, data } = await api("/api/claim", {
+    method: "POST", body: JSON.stringify(body),
+  });
+  if (!ok) {
+    $("claim-result").innerHTML =
+      `${badge(false, data.error || "ERROR")} <span class="err">${esc(data.message || "")}</span>`;
+    return;
+  }
+  $("claim-result").innerHTML =
+    `${badge(true, data.replayed ? "幂等返回·原纪念件" : "领取成功")}` +
+    ` 纪念 NFT 编号 <b class="mono ok">#${data.memorial_token_id}</b>` +
+    `（升级件 #${data.token_id}，地址 <span class="mono">${esc(data.address)}</span>）` +
+    `，回执流水 <span class="mono">#${data.receipt_event_id}</span>，` +
+    `领取单号 <span class="mono">${esc(data.claim_id)}</span>。` +
+    (data.replayed ? '<p class="muted">重送同一申请，未重复铸造。</p>' : "");
+  await loadCampaigns();
+});
+
+// ---- 5. 持仓浏览 ----
+async function viewTokens(kind) {
+  const addr = $("view-address").value.trim();
+  const qs = "?kind=" + kind + (addr ? "&address=" + encodeURIComponent(addr) : "");
+  const { data } = await api("/api/tokens" + qs);
+  const tokens = data.tokens || [];
+  $("view-result").innerHTML = tokens.length
+    ? "<table><thead><tr><th>编号</th><th>种类</th><th>系列</th><th>持有人</th><th>版本</th></tr></thead><tbody>" +
+      tokens.map((t) =>
+        `<tr><td class="mono">${t.token_id}</td><td>${esc(t.kind)}</td>` +
+        `<td>${esc(t.series)}</td><td class="mono">${esc(t.owner)}</td><td>${t.version}</td></tr>`
+      ).join("") + "</tbody></table>"
+    : '<p class="muted">没有匹配的令牌。</p>';
+}
+$("btn-view-up").addEventListener("click", () => viewTokens("upgraded"));
+$("btn-view-mem").addEventListener("click", () => viewTokens("memorial"));
+
+loadEvents();
+loadCampaigns();
+</script>
+</body>
+</html>
